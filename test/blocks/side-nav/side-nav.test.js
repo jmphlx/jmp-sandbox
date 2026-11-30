@@ -2,8 +2,11 @@
 import { readFile } from '@web/test-runner-commands';
 import { expect } from '@esm-bundle/chai';
 
-const { default: decorate, bookFromPath, insertBook, highlightCurrent } = await import('../../../blocks/side-nav/side-nav.js');
+const {
+  default: decorate, bookFromPath, insertBook, highlightCurrent,
+} = await import('../../../blocks/side-nav/side-nav.js');
 
+const SITE_PREFIX = '/en/sandbox/help/help';
 const BIVARIATE_OVERVIEW = '/help/ba/ba-bivariate/overview-of-the-bivariate-platform';
 
 function parseNav(text) {
@@ -28,6 +31,12 @@ describe('Side Nav block', () => {
     it('returns an empty key for the landing page and other paths', () => {
       expect(bookFromPath('/help/index')).to.equal('');
       expect(bookFromPath('/en/other')).to.equal('');
+    });
+
+    it('reads the book relative to a custom prefix', () => {
+      expect(bookFromPath(`${SITE_PREFIX}/ba/ba-intro`, SITE_PREFIX)).to.equal('ba');
+      expect(bookFromPath(`${SITE_PREFIX}/catalog/ug`, SITE_PREFIX)).to.equal('ug');
+      expect(bookFromPath(BIVARIATE_OVERVIEW, SITE_PREFIX)).to.equal('');
     });
   });
 
@@ -70,11 +79,25 @@ describe('Side Nav block', () => {
 
   describe('decorate', () => {
     let originalFetch;
-    const fixtures = {};
+    let fixtures;
+
+    async function fragments(prefix) {
+      return {
+        [`${prefix}/nav/library.plain.html`]: await readFile({ path: './fixtures/library.html' }),
+        [`${prefix}/nav/ba.plain.html`]: await readFile({ path: './fixtures/ba.html' }),
+      };
+    }
+
+    function blockWith(cells) {
+      const block = document.createElement('div');
+      block.className = 'side-nav';
+      block.innerHTML = `<div>${cells.map((cell) => `<div>${cell}</div>`).join('')}</div>`;
+      document.body.append(block);
+      return block;
+    }
 
     beforeEach(async () => {
-      fixtures['/help/nav/library.plain.html'] = await readFile({ path: './fixtures/library.html' });
-      fixtures['/help/nav/ba.plain.html'] = await readFile({ path: './fixtures/ba.html' });
+      fixtures = await fragments('/help');
       originalFetch = window.fetch;
       window.fetch = async (url) => (fixtures[url]
         ? new Response(fixtures[url])
@@ -83,33 +106,36 @@ describe('Side Nav block', () => {
 
     afterEach(() => {
       window.fetch = originalFetch;
+      document.querySelectorAll('.side-nav').forEach((block) => block.remove());
     });
 
-    it('uses the book named in the authored row when given', async () => {
-      const block = document.createElement('div');
-      block.className = 'side-nav';
-      block.innerHTML = '<div><div><div>ba</div></div></div>';
-      document.body.append(block);
+    it('uses the book named in the first cell, with the default prefix', async () => {
+      const block = blockWith(['ba']);
 
       await decorate(block);
 
       expect(block.querySelector('nav')).to.not.be.null;
       expect(block.querySelector('a[href="/help/catalog/ba"]')).to.be.null;
       expect(summaryNamed(block, 'Basic Analysis')).to.not.be.undefined;
-      block.remove();
+    });
+
+    it('loads fragments from the prefix in the second cell', async () => {
+      fixtures = await fragments(SITE_PREFIX);
+      const block = blockWith(['ba', SITE_PREFIX]);
+
+      await decorate(block);
+
+      expect(block.querySelector('nav')).to.not.be.null;
+      expect(summaryNamed(block, 'Basic Analysis')).to.not.be.undefined;
     });
 
     it('leaves the block empty when the library cannot be loaded', async () => {
-      delete fixtures['/help/nav/library.plain.html'];
-      const block = document.createElement('div');
-      block.className = 'side-nav';
-      block.innerHTML = '<div><div><div>ba</div></div></div>';
-      document.body.append(block);
+      fixtures = {};
+      const block = blockWith(['ba']);
 
       await decorate(block);
 
       expect(block.querySelector('nav')).to.be.null;
-      block.remove();
     });
   });
 });

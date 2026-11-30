@@ -1,24 +1,27 @@
 /**
  * Left-hand help navigation. The page carries no links of its own: the block
- * loads the library list and the current book's full tree from /help/nav/,
+ * loads the library list and the current book's full tree from <prefix>/nav/,
  * opens the path to the current page, and marks the current link.
  *
- * Content model: a single row with one cell holding the book key (for example
- * "ba"). The converter fills it in; when it is empty, the book comes from the page URL.
+ * Content model: one row with two cells.
+ *   1. The book key (for example "ba"). Empty: the book is taken from the page URL.
+ *   2. The URL prefix the help pages are served under (for example "/en/sandbox/help/help").
+ *      Empty: "/help".
  */
 
-const NAV_ROOT = '/help/nav';
+const DEFAULT_PREFIX = '/help';
 
 /**
- * Book key for a help page: /help/<book>/... or /help/catalog/<book>.
+ * Book key for a help page: <prefix>/<book>/... or <prefix>/catalog/<book>.
  * @param {string} pathname
+ * @param {string} prefix URL prefix of the help pages
  * @returns {string} the book key, or '' when the page is not in a book
  */
-export function bookFromPath(pathname) {
-  const parts = pathname.split('/').filter(Boolean);
-  if (parts[0] !== 'help') return '';
-  if (parts[1] === 'catalog') return parts[2] || '';
-  return parts.length >= 3 ? parts[1] : '';
+export function bookFromPath(pathname, prefix = DEFAULT_PREFIX) {
+  if (!pathname.startsWith(`${prefix}/`)) return '';
+  const parts = pathname.slice(prefix.length).split('/').filter(Boolean);
+  if (parts[0] === 'catalog') return parts[1] || '';
+  return parts.length >= 2 ? parts[0] : '';
 }
 
 /**
@@ -76,14 +79,15 @@ export function highlightCurrent(root, pathname) {
 }
 
 export default async function decorate(block) {
-  const override = block.querySelector(':scope > div > div')?.textContent.trim();
-  const book = override || bookFromPath(window.location.pathname);
+  const [bookCell, prefixCell] = block.querySelectorAll(':scope > div > div');
+  const prefix = prefixCell?.textContent.trim().replace(/\/+$/, '') || DEFAULT_PREFIX;
+  const book = bookCell?.textContent.trim() || bookFromPath(window.location.pathname, prefix);
   block.textContent = '';
 
-  const library = await loadNav(`${NAV_ROOT}/library`);
+  const library = await loadNav(`${prefix}/nav/library`);
   if (!library) return;
 
-  const inserted = book ? insertBook(library, await loadNav(`${NAV_ROOT}/${book}`), book) : false;
+  const inserted = book ? insertBook(library, await loadNav(`${prefix}/nav/${book}`), book) : false;
   block.append(library);
 
   const current = highlightCurrent(library, window.location.pathname);

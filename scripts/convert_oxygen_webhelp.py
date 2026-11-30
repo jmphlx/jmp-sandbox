@@ -866,9 +866,15 @@ def book_markup(book: NavNode, prefix: str) -> str:
     return f'<nav aria-label="Help topics"><ul>{nav_item(book, "", prefix, opened=False)}</ul></nav>'
 
 
-def side_nav_block(book: str) -> str:
-    """Side-nav block table. The cell holds the book key: DA drops empty cells, so the block must have text."""
-    return f'<div class="side-nav"><div><div>{html.escape(book)}</div></div></div>\n'
+def side_nav_block(book: str, prefix: str) -> str:
+    """Side Nav block table: first row names the block; the row holds the book key and the URL prefix of the help pages.
+
+    DA imports only a real table with a block-name header row as a block, and drops empty cells.
+    """
+    return (
+        '<table><tr><th>Side Nav</th></tr>'
+        f'<tr><td>{html.escape(book)}</td><td>{html.escape(prefix)}</td></tr></table>\n'
+    )
 
 
 def metadata_section(title: str, description: str, robots: str) -> str:
@@ -896,7 +902,7 @@ def page_markup(topic: Topic, context: RenderContext, robots: str) -> str:
     if topic.parent_route:
         crumbs += f' / <a href="{context.prefix}{topic.parent_route}">{html.escape(topic.parent_title)}</a>'
     return (
-        side_nav_block(da_slug(category_for(topic)))
+        side_nav_block(da_slug(category_for(topic)), context.prefix)
         + "<div>"
         f"<p>{crumbs}</p>"
         f"<h1>{html.escape(topic.title)}</h1>"
@@ -939,7 +945,7 @@ def index_markup(topics: list[Topic], prefix: str) -> tuple[str, dict[str, str]]
                 f'<li><a href="{prefix}{page.route}">{html.escape(page.title)}</a></li>'
             )
         catalog.extend(["</ul>", "</div>\n"])
-        catalogs[category] = side_nav_block(da_slug(category)) + "".join(catalog) + metadata_section(
+        catalogs[category] = side_nav_block(da_slug(category), prefix) + "".join(catalog) + metadata_section(
             f"JMP Help - {category}", "", ""
         )
     home.extend(["</ul>", "</div>\n"])
