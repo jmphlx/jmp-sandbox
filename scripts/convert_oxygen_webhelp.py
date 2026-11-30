@@ -747,6 +747,130 @@ def render_row(row: ET.Element, cell_tag: str, columns: dict[str, int], context:
     return f"<tr>{''.join(cells)}</tr>"
 
 
+@dataclass
+class NavNode:
+    """One entry in the left rail: a book, a map section, or a converted topic (with route) and its sub-topics."""
+
+    title: str
+    route: str = ""
+    book: str = ""
+    children: list["NavNode"] = field(default_factory=list)
+
+
+def build_nav(
+    documents: Documents,
+    root_relative: PurePosixPath,
+    topics_by_rel: dict[str, Topic],
+    children_by_parent: dict[str, list[Topic]],
+) -> list[NavNode]:
+    """Walk the root map the same way discover_topics does, keeping only converted topics and non-empty sections."""
+    seen_maps: set[str] = set()
+    seen_topics: set[str] = set()
+
+    def sub_topics(route: str) -> list[NavNode]:
+        return [
+            NavNode(title=child.title, route=child.route, children=sub_topics(child.route))
+            for child in children_by_parent.get(route, [])
+        ]
+
+    def walk(node: ET.Element, map_path: PurePosixPath, top: bool = False) -> list[NavNode]:
+        out: list[NavNode] = []
+        for child in node:
+            if child.tag not in MAP_CONTAINERS:
+                continue
+            href = child.get("href") or ""
+            target = None
+            if href and not is_remote(href) and urlsplit(href).path:
+                target = safe_relative_path(urlsplit(href).path, map_path)
+            suffix = target.suffix.lower() if target is not None else ""
+
+            if target is not None and suffix == MAP_SUFFIX:
+                if target.as_posix() in seen_maps:
+                    continue
+                seen_maps.add(target.as_posix())
+                map_root = documents.load(target)
+                if map_root is None:
+                    continue
+                children = walk(map_root, target)
+                if not children:
+                    continue
+                title = text_of(map_root.find("title")) or target.stem
+                # A book whose only section repeats the book title would show the title twice; use the section's children.
+                if len(children) == 1 and not children[0].route and children[0].title == title:
+                    children = children[0].children
+                book = target.parts[0] if top and len(target.parts) > 1 else ""
+                out.append(NavNode(title=title, children=children, book=book))
+                continue
+
+            if target is not None and suffix in TOPIC_SUFFIXES:
+                key = target.as_posix()
+                topic = topics_by_rel.get(key)
+                if topic is not None and key not in seen_topics:
+                    seen_topics.add(key)
+                    out.append(
+                        NavNode(
+                            title=topic.title,
+                            route=topic.route,
+                            children=sub_topics(topic.route) + walk(child, map_path),
+                        )
+                    )
+                else:
+                    out.extend(walk(child, map_path))
+                continue
+
+            children = walk(child, map_path)
+            if children:
+                title = text_of(child.find("topicmeta/navtitle")) or text_of(child.find("title")) or "Section"
+                out.append(NavNode(title=title, children=children))
+        return out
+
+    root = documents.load(root_relative)
+    if root is None:
+        return []
+    return walk(root, root_relative, top=True)
+
+
+def on_path(node: NavNode, current: str) -> bool:
+    """True when the current route is this node or one of its descendants."""
+    return bool(current) and (node.route == current or any(on_path(child, current) for child in node.children))
+
+
+def nav_item(node: NavNode, current: str, prefix: str, opened: Optional[bool] = None) -> str:
+    aria = ' aria-current="page"' if node.route and node.route == current else ""
+    if node.route:
+        link = f'<a href="{html.escape(prefix + node.route, quote=True)}"{aria}>{html.escape(node.title)}</a>'
+    else:
+        link = html.escape(node.title)
+    if not node.children:
+        return f"<li>{link}</li>"
+    is_open = on_path(node, current) if opened is None else opened
+    inner = "".join(nav_item(child, current, prefix) for child in node.children)
+    open_attr = " open" if is_open else ""
+    return f"<li><details{open_attr}><summary>{link}</summary><ul>{inner}</ul></details></li>"
+
+
+def library_markup(nav: list[NavNode], prefix: str, categories: set[str]) -> str:
+    """Every book, one level deep: books with a catalog link to it, the rest are plain text."""
+    items = []
+    for book in nav:
+        label = html.escape(book.title)
+        if book.book in categories:
+            items.append(f'<li><a href="{prefix}/catalog/{da_slug(book.book)}">{label}</a></li>')
+        else:
+            items.append(f"<li>{label}</li>")
+    return f'<nav aria-label="Help topics"><ul>{"".join(items)}</ul></nav>'
+
+
+def book_markup(book: NavNode, prefix: str) -> str:
+    """One book's full tree, collapsed; the side-nav block opens the path to the current page at runtime."""
+    return f'<nav aria-label="Help topics"><ul>{nav_item(book, "", prefix, opened=False)}</ul></nav>'
+
+
+def side_nav_block(book: str) -> str:
+    """Side-nav block table. The cell holds the book key: DA drops empty cells, so the block must have text."""
+    return f'<div class="side-nav"><div><div>{html.escape(book)}</div></div></div>\n'
+
+
 def metadata_section(title: str, description: str, robots: str) -> str:
     rows = []
     for key, value in (("title", title), ("description", description), ("robots", robots)):
@@ -772,7 +896,8 @@ def page_markup(topic: Topic, context: RenderContext, robots: str) -> str:
     if topic.parent_route:
         crumbs += f' / <a href="{context.prefix}{topic.parent_route}">{html.escape(topic.parent_title)}</a>'
     return (
-        "<div>"
+        side_nav_block(da_slug(category_for(topic)))
+        + "<div>"
         f"<p>{crumbs}</p>"
         f"<h1>{html.escape(topic.title)}</h1>"
         f"{body}"
@@ -814,7 +939,7 @@ def index_markup(topics: list[Topic], prefix: str) -> tuple[str, dict[str, str]]
                 f'<li><a href="{prefix}{page.route}">{html.escape(page.title)}</a></li>'
             )
         catalog.extend(["</ul>", "</div>\n"])
-        catalogs[category] = "".join(catalog) + metadata_section(
+        catalogs[category] = side_nav_block(da_slug(category)) + "".join(catalog) + metadata_section(
             f"JMP Help - {category}", "", ""
         )
     home.extend(["</ul>", "</div>\n"])
@@ -908,6 +1033,12 @@ def convert(
         if child.anchor:
             child_by_anchor.setdefault((child.relative.as_posix(), child.anchor), child)
     topics = topics + children
+    top_level_by_rel = {topic.relative.as_posix(): topic for topic in topics if not topic.parent_route}
+    children_by_parent: dict[str, list[Topic]] = {}
+    for child in children:
+        children_by_parent.setdefault(child.parent_route, []).append(child)
+    nav = build_nav(documents, map_relative, top_level_by_rel, children_by_parent)
+    categories = {category_for(topic) for topic in topics}
 
     topic_paths = {topic.relative.as_posix() for topic in topics}
     routes = Counter(topic.route for topic in topics)
@@ -936,7 +1067,9 @@ def convert(
         target_relative = PurePosixPath(prefix.strip("/")) / f"{topic.route.lstrip('/')}.html"
         target = output_root.joinpath(*target_relative.parts)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(as_document(page_markup(topic, context, robots)), encoding="utf-8")
+        target.write_text(
+            as_document(page_markup(topic, context, robots)), encoding="utf-8"
+        )
         manifest_rows.append(
             {
                 "source": topic.relative.as_posix(),
@@ -957,6 +1090,17 @@ def convert(
         )
 
     landing, catalogs = index_markup(topics, prefix)
+    # Navigation fragments for the side-nav block: one library list and one tree per book.
+    nav_folder = output_root.joinpath(*PurePosixPath(prefix.strip("/")).parts, "nav")
+    nav_folder.mkdir(parents=True, exist_ok=True)
+    (nav_folder / "library.html").write_text(
+        as_document(f"<div>{library_markup(nav, prefix, categories)}</div>\n"), encoding="utf-8"
+    )
+    for book in nav:
+        if book.book:
+            (nav_folder / f"{da_slug(book.book)}.html").write_text(
+                as_document(f"<div>{book_markup(book, prefix)}</div>\n"), encoding="utf-8"
+            )
     landing_path = output_root.joinpath(*PurePosixPath(prefix.strip("/")).parts, "index.html")
     landing_path.parent.mkdir(parents=True, exist_ok=True)
     landing_path.write_text(as_document(landing), encoding="utf-8")
